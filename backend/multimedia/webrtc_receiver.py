@@ -51,7 +51,6 @@ class StreamState:
     owner_user_id: int
     peer: RTCPeerConnection
     connected_at: float = field(default_factory=time.monotonic)
-    last_saved_at: float = 0.0
     last_frame_id: int | None = None
     last_frame_at: float | None = None
     latest_jpeg: bytes | None = None

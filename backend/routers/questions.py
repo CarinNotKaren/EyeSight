@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from assistant.answer_service import generate_and_persist_answer
 from assistant.evidence_service import retrieve_question_evidence
 from assistant.question_service import update_question_status
+from database.connection import SessionLocal
 from database.dependencies import get_db
 from database.models.answer import Answer
 from database.models.answer_evidence import AnswerEvidence
@@ -31,15 +32,9 @@ router = APIRouter(
 )
 
 
-QUESTION_FRAME_MAX_AGE_SECONDS = 2.0
-
-
-def _capture_current_question_frame(db, session_id):
+def _capture_current_question_frame(session_id):
     """Persist the newest live camera image as this question's sole evidence."""
-    image_bytes = webrtc_receiver.get_question_snapshot(
-        session_id,
-        max_age_seconds=QUESTION_FRAME_MAX_AGE_SECONDS,
-    )
+    image_bytes = webrtc_receiver.get_question_snapshot(session_id)
     if image_bytes is None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -61,33 +56,34 @@ def _capture_current_question_frame(db, session_id):
             detail="A current camera frame could not be saved.",
         ) from error
 
-    frame = db.query(Frame).filter(
-        Frame.frame_id == frame_id,
-        Frame.session_id == session_id,
-    ).first()
-    if frame is None:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="The question frame could not be loaded after saving.",
-        )
-
     now = datetime.now(timezone.utc).replace(tzinfo=None)
-    frame.selection_reason = "question_capture"
-    frame.processing_status = "partial"
-    frame.processed_at = now
-    frame.processing_details = {
-        "source": "question_time_capture",
-        "pipeline": {
-            "status": "partial",
-            "completed_at_utc": now.isoformat(),
-            "stages": {
-                "ocr": {"status": "skipped", "reason": "question_time_vlm_fast_path"},
-                "object_detection": {"status": "skipped", "reason": "question_time_vlm_fast_path"},
-                "image_embedding": {"status": "skipped", "reason": "historical_search_disabled"},
+    with SessionLocal() as frame_db:
+        frame = frame_db.query(Frame).filter(
+            Frame.frame_id == frame_id,
+            Frame.session_id == session_id,
+        ).first()
+        if frame is None:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="The question frame could not be loaded after saving.",
+            )
+
+        frame.selection_reason = "question_capture"
+        frame.processing_status = "partial"
+        frame.processed_at = now
+        frame.processing_details = {
+            "source": "question_time_capture",
+            "pipeline": {
+                "status": "partial",
+                "completed_at_utc": now.isoformat(),
+                "stages": {
+                    "ocr": {"status": "skipped", "reason": "question_time_vlm_fast_path"},
+                    "object_detection": {"status": "skipped", "reason": "question_time_vlm_fast_path"},
+                    "image_embedding": {"status": "skipped", "reason": "historical_search_disabled"},
+                },
             },
-        },
-    }
-    db.commit()
+        }
+        frame_db.commit()
     webrtc_receiver.record_question_frame_saved(session_id, frame_id)
     return frame_id
 
@@ -187,10 +183,9 @@ def create_question(
     if existing_question:
         return existing_question
 
-        # Capture from the live WebRTC stream now. Never fall back to an older
+    # Capture from the live WebRTC stream now. Never fall back to an older
     # frame selected by semantic similarity or a client-supplied frame ID.
     question_frame_id = _capture_current_question_frame(
-        db,
         question_data.session_id,
     )
 

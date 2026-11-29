@@ -98,7 +98,7 @@ def test_create_question_saves_question_for_active_session(monkeypatch):
     monkeypatch.setattr(
         question_router,
         "_capture_current_question_frame",
-        lambda current_db, session_id: 55,
+        lambda session_id: 55,
     )
 
     result = question_router.create_question(make_question_create(), db)
