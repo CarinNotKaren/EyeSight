@@ -82,12 +82,12 @@ def test_transcribe_route_allows_automatic_language_detection(monkeypatch):
     assert result["language"] == "fr"
 
 
-def test_transcribe_route_rejects_unsupported_language():
-    # Only the agreed project language codes are accepted.
+def test_transcribe_route_rejects_language_not_supported_by_whisper():
+    # Reject language codes that are not present in Whisper's language list.
     with pytest.raises(HTTPException) as error:
         speech_router.transcribe_speech(
             file=make_upload(),
-            language="de",
+            language="not-a-language",
         )
 
     assert error.value.status_code == 422
@@ -184,12 +184,12 @@ def test_transcribe_audio_returns_detected_language_and_duration(
 
 
 def test_transcribe_audio_uses_explicit_language(monkeypatch, tmp_path):
-    # An explicitly selected language is forwarded to the model.
+    # A Whisper-supported language beyond the common project defaults is accepted.
     received = {}
     fake_model = SimpleNamespace(
         transcribe=lambda audio, **kwargs: received.update(kwargs) or {
-            "text": "مرحبا",
-            "language": "ar",
+            "text": "Guten Tag",
+            "language": "de",
         }
     )
     fake_whisper = SimpleNamespace(
@@ -203,20 +203,20 @@ def test_transcribe_audio_uses_explicit_language(monkeypatch, tmp_path):
     audio_file = tmp_path / "sample.wav"
     audio_file.write_bytes(b"mock audio")
 
-    result = speech_to_text.transcribe_audio(str(audio_file), language="ar")
+    result = speech_to_text.transcribe_audio(str(audio_file), language="de")
 
-    assert received["language"] == "ar"
-    assert result["language"] == "ar"
+    assert received["language"] == "de"
+    assert result["language"] == "de"
     assert result["duration_seconds"] == 1.0
 
 
-def test_transcribe_audio_rejects_unsupported_language(tmp_path):
+def test_transcribe_audio_rejects_language_not_supported_by_whisper(tmp_path):
     # Keep the model from being loaded when the language code is invalid.
     audio_file = tmp_path / "sample.wav"
     audio_file.write_bytes(b"mock audio")
 
-    with pytest.raises(ValueError, match="language must be one of"):
-        speech_to_text.transcribe_audio(str(audio_file), language="de")
+    with pytest.raises(ValueError, match="supported by Whisper"):
+        speech_to_text.transcribe_audio(str(audio_file), language="not-a-language")
 
 
 def test_transcribe_audio_rejects_empty_transcription(monkeypatch, tmp_path):
