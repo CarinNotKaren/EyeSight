@@ -137,4 +137,4 @@ def test_preview_encoder_applies_frame_enhancement_before_jpeg_encoding(monkeypa
 
     assert calls == [(240, 320, 3)]
     assert isinstance(jpeg_bytes, bytes)
-    assert jpeg_bytes.startswith(b"\\xff\\xd8")
+    assert jpeg_bytes.startswith(b"\xff\xd8")
