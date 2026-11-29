@@ -150,6 +150,12 @@ def test_live_video_path_applies_enhancement_before_jpeg_encoding(monkeypatch):
             receiver_module, "build_rtc_configuration",
             lambda: RTCConfiguration(iceServers=[]),
         )
+        monkeypatch.setattr(
+            receiver_module, "save_camera_frame",
+            lambda session_id, image_bytes, *, select_for_history=False: 123,
+        )
+        monkeypatch.setattr(receiver_module, "FRAME_SAMPLE_INTERVAL_SECONDS", 0.0)
+        monkeypatch.setattr(receiver, "_schedule_frame_processing", lambda session_id: None)
         state = None
         try:
             state = await receiver.create_stream(999998, 1)
