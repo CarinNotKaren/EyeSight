@@ -1,6 +1,7 @@
 """Authenticated WebRTC signaling and dashboard preview endpoints."""
 
 import asyncio
+import base64
 import json
 import logging
 import os
@@ -418,9 +419,14 @@ async def watch_webrtc_preview(websocket: WebSocket, session_id: int):
     token = websocket.query_params.get("token")
     db = SessionLocal()
     queue = None
+    preview_format = websocket.query_params.get("format", "binary")
 
     try:
-        # Authenticate the dashboard viewer and verify session ownership.
+        if preview_format not in ("binary", "base64"):
+            await websocket.close(code=4400)
+            return
+
+        # Authenticate the dashboard or mobile viewer and verify session ownership.
         user = _authenticate_token(token, db)
 
         _get_owned_active_session(
@@ -443,10 +449,20 @@ async def watch_webrtc_preview(websocket: WebSocket, session_id: int):
             }
         )
 
-        # Forward each available JPEG frame to the dashboard.
+        # Forward the same privacy-processed JPEG to every authorized viewer.
+        # The browser dashboard uses binary frames; React Native uses base64 JSON.
         while True:
             jpeg_bytes = await queue.get()
-            await websocket.send_bytes(jpeg_bytes)
+            if preview_format == "base64":
+                await _send_json(
+                    websocket,
+                    {
+                        "type": "preview-frame",
+                        "data": base64.b64encode(jpeg_bytes).decode("ascii"),
+                    },
+                )
+            else:
+                await websocket.send_bytes(jpeg_bytes)
 
     except WebSocketDisconnect:
         pass

@@ -10,7 +10,6 @@ import cv2
 from aiortc import RTCPeerConnection, RTCConfiguration, RTCIceServer
 from aiortc.sdp import candidate_from_sdp
 
-from multimedia.frame_enhancement import enhance_blurry_image
 from multimedia.privacy import blur_faces
 
 logger = logging.getLogger(__name__)
@@ -18,11 +17,11 @@ logger = logging.getLogger(__name__)
 # Keep a bounded number of active peer connections per backend process.
 MAX_ACTIVE_STREAMS = int(os.getenv("WEBRTC_MAX_ACTIVE_STREAMS", "8"))
 # Keep the live preview responsive; frames are persisted only when a question arrives.
-MAX_FRAME_WIDTH = int(os.getenv("WEBRTC_MAX_FRAME_WIDTH", "1280"))
+MAX_FRAME_WIDTH = int(os.getenv("WEBRTC_MAX_FRAME_WIDTH", "640"))
 QUESTION_FRAME_MAX_AGE_SECONDS = float(
     os.getenv("QUESTION_FRAME_MAX_AGE_SECONDS", "2.0")
 )
-JPEG_QUALITY = int(os.getenv("WEBRTC_JPEG_QUALITY", "85"))
+JPEG_QUALITY = int(os.getenv("WEBRTC_JPEG_QUALITY", "72"))
 
 
 def build_rtc_configuration() -> RTCConfiguration:
@@ -56,6 +55,7 @@ class StreamState:
     last_frame_at: float | None = None
     latest_jpeg: bytes | None = None
     received_frames: int = 0
+    dropped_frames: int = 0
     saved_frames: int = 0
     frame_task: asyncio.Task | None = None
     closed: bool = False
@@ -116,8 +116,8 @@ class WebRTCReceiver:
                 interpolation=cv2.INTER_AREA,
             )
 
-        # Apply enhancement before redaction so face pixels are never sharpened.
-        image = enhance_blurry_image(image)
+        # Skip full-frame enhancement in the live path: it adds latency and
+        # can amplify background texture. Redact the resized frame directly.
         image = blur_faces(image)
 
         encoded_ok, encoded = cv2.imencode(
@@ -130,30 +130,55 @@ class WebRTCReceiver:
         return encoded.tobytes()
 
     async def _receive_video(self, state: StreamState, track: Any) -> None:
-        """Keep a privacy-redacted live preview without storing background frames."""
-        try:
-            while not state.closed:
-                video_frame = await track.recv()
-                state.received_frames += 1
+        """Drain camera frames and process only the newest waiting frame.
 
-                # OpenCV work can be CPU-heavy. Keep it off the event loop so
-                # question requests, signaling, and dashboard sockets stay responsive.
+        A one-item queue prevents CPU-bound face detection and JPEG encoding
+        from creating seconds of preview lag when the phone sends frames faster
+        than the server can process them.
+        """
+        pending_frames: asyncio.Queue = asyncio.Queue(maxsize=1)
+
+        async def process_latest_frames() -> None:
+            while not state.closed:
+                video_frame = await pending_frames.get()
                 jpeg_bytes = await asyncio.to_thread(
                     self._encode_preview_frame,
                     video_frame,
                 )
-                if jpeg_bytes is None:
+                if jpeg_bytes is None or state.closed:
                     continue
 
                 state.latest_jpeg = jpeg_bytes
                 state.last_frame_at = time.time()
                 self._publish_preview(state.session_id, jpeg_bytes)
 
+        processor_task = asyncio.create_task(process_latest_frames())
+        try:
+            while not state.closed:
+                video_frame = await track.recv()
+                state.received_frames += 1
+
+                # Replace stale waiting work instead of growing a frame backlog.
+                if pending_frames.full():
+                    try:
+                        pending_frames.get_nowait()
+                        state.dropped_frames += 1
+                    except asyncio.QueueEmpty:
+                        pass
+
+                pending_frames.put_nowait(video_frame)
+
         except asyncio.CancelledError:
             raise
         except Exception:
             logger.exception("Video receiver failed for session %s", state.session_id)
             await self.close_stream(state.session_id)
+        finally:
+            processor_task.cancel()
+            try:
+                await processor_task
+            except asyncio.CancelledError:
+                pass
 
     def _publish_preview(self, session_id: int, jpeg_bytes: bytes) -> None:
         """Fan out the newest JPEG without building an unbounded viewer queue."""
