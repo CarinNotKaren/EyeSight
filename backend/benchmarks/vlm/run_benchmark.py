@@ -21,6 +21,7 @@ Return only JSON: {"answer":"one or two concise sentences","answer_type":"ground
 ENDPOINTS = {
     "gemini": "https://generativelanguage.googleapis.com/v1beta/openai/",
     "openrouter": "https://openrouter.ai/api/v1",
+    "huggingface": "https://router.huggingface.co/v1",
 }
 
 
@@ -116,7 +117,12 @@ def main():
     parser.add_argument("--max-tokens", type=int, default=220)
     args = parser.parse_args()
 
-    key_name = "GOOGLE_API_KEY" if args.provider == "gemini" else "OPENROUTER_API_KEY"
+    key_names = {
+        "gemini": "GOOGLE_API_KEY",
+        "openrouter": "OPENROUTER_API_KEY",
+        "huggingface": "HF_TOKEN",
+    }
+    key_name = key_names[args.provider]
     api_key = os.getenv(key_name)
     if not api_key:
         raise SystemExit(f"Missing {key_name} environment variable.")
