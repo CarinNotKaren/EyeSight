@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import cv2
+
+from multimedia.frame_enhancement import enhance_blurry_image
 from aiortc import RTCPeerConnection, RTCConfiguration, RTCIceServer
 from aiortc.sdp import candidate_from_sdp
 
@@ -114,6 +116,9 @@ class WebRTCReceiver:
                 interpolation=cv2.INTER_AREA,
             )
 
+
+        # Apply conservative enhancement before publishing the live preview.
+        image = enhance_blurry_image(image)
 
         encoded_ok, encoded = cv2.imencode(
             ".jpg",
