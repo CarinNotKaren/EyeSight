@@ -45,13 +45,13 @@ def _capture_current_question_frame(session_id):
         )
 
     try:
-        # The live receiver already enhanced and redacted this exact JPEG.
+        # The live receiver already enhanced this exact JPEG.
         # Avoid running CPU-heavy image processing a second time during capture.
         frame_id = save_camera_frame(
             session_id,
             image_bytes,
             select_for_history=False,
-            preprocessed=True,
+            preprocessed=False,
         )
     except (ValueError, OSError) as error:
         raise HTTPException(

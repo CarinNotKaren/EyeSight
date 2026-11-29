@@ -1,5 +1,4 @@
 import { connectWebRTCSignaling } from '../../services/signaling';
-import { connectPrivacyPreview } from '../../services/privacyPreview';
 import { useRouter } from 'expo-router';
 import { API_BASE_URL, getAccessToken, logout } from '../../services/auth';
 import { useEffect, useRef, useState } from 'react';
@@ -18,7 +17,6 @@ import { requestVoiceAnswer } from '../../services/questions';
 import { transcribeRecording } from '../../services/speech';
 import {
   Alert,
-  Image,
   Platform,
   ScrollView,
   StyleSheet,
@@ -35,6 +33,7 @@ import {
 import {
   MediaStream,
   RTCPeerConnection,
+  RTCView,
 } from 'react-native-webrtc';
 
 import {
@@ -76,8 +75,6 @@ const peerConnectionRef = useRef<RTCPeerConnection | null>(null);
 const streamRef = useRef<MediaStream | null>(null);
 const backendSessionIdRef = useRef<number | null>(null);
 const signalingSocketRef = useRef<WebSocket | null>(null);
-const privacyPreviewSocketRef = useRef<WebSocket | null>(null);
-const [privacyPreview, setPrivacyPreview] = useState<string | null>(null);
 
   // Temporary frame diagnostics for development builds.
   useEffect(() => {
@@ -254,10 +251,6 @@ const signalingSocket = await connectWebRTCSignaling(
 signalingSocketRef.current = signalingSocket;
 
 console.log('WebRTC signaling completed');
-
-    // Display the backend's redacted preview, never the raw local camera stream.
-    const previewSocket = await connectPrivacyPreview(sessionId, setPrivacyPreview);
-    privacyPreviewSocketRef.current = previewSocket;
     // 8. Display the camera preview
     setWebrtcStream(stream);
     setSessionActive(true);
@@ -271,9 +264,6 @@ console.log('WebRTC signaling completed');
     // Release the camera and peer before waiting for the backend request.
     signalingSocketRef.current?.close();
     signalingSocketRef.current = null;
-    privacyPreviewSocketRef.current?.close();
-    privacyPreviewSocketRef.current = null;
-    setPrivacyPreview(null);
     closeWebRTCConnection(
       peerConnectionRef.current,
       streamRef.current
@@ -306,12 +296,9 @@ console.log('WebRTC signaling completed');
 
 
 async function stopSession() {
-  // Close signaling and the privacy-protected preview when the session stops.
+  // Close signaling when the user stops the session
 signalingSocketRef.current?.close();
 signalingSocketRef.current = null;
-privacyPreviewSocketRef.current?.close();
-privacyPreviewSocketRef.current = null;
-setPrivacyPreview(null);
   // Get the current backend session ID
   const sessionId = backendSessionIdRef.current;
   backendSessionIdRef.current = null;
@@ -572,19 +559,12 @@ async function handleQuestionButton(action: 'record' | 'play') {
       isWideScreen && styles.wideCamera,
     ]}
   >
-    {privacyPreview ? (
-      <Image
-        style={styles.camera}
-        source={{ uri: privacyPreview }}
-        resizeMode="cover"
-        fadeDuration={0}
-        accessibilityLabel="Privacy-blurred live camera preview"
-      />
-    ) : (
-      <Text style={styles.previewWaiting}>
-        Preparing privacy-protected camera preview…
-      </Text>
-    )}
+    <RTCView
+      style={styles.camera}
+      streamURL={webrtcStream.toURL()}
+      objectFit="cover"
+      mirror={false}
+    />
   </View>
 )}
           <View
@@ -751,11 +731,6 @@ const styles = StyleSheet.create({
   },
   camera: {
     flex: 1,
-  },
-  previewWaiting: {
-    color: '#FFFFFF',
-    textAlign: 'center',
-    padding: 24,
   },
   buttonContainer: {
     width: '100%',

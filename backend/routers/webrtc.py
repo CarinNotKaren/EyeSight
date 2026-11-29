@@ -1,7 +1,6 @@
 """Authenticated WebRTC signaling and dashboard preview endpoints."""
 
 import asyncio
-import base64
 import json
 import logging
 import os
@@ -404,7 +403,6 @@ def get_webrtc_status(
             state.peer.iceConnectionState if state else "closed"
         ),
         "received_frames": state.received_frames if state else 0,
-        "dropped_frames": state.dropped_frames if state else 0,
         "saved_frames": state.saved_frames if state else 0,
         "last_frame_id": state.last_frame_id if state else None,
         "last_frame_at": state.last_frame_at if state else None,
@@ -420,14 +418,9 @@ async def watch_webrtc_preview(websocket: WebSocket, session_id: int):
     token = websocket.query_params.get("token")
     db = SessionLocal()
     queue = None
-    preview_format = websocket.query_params.get("format", "binary")
 
     try:
-        if preview_format not in ("binary", "base64"):
-            await websocket.close(code=4400)
-            return
-
-        # Authenticate the dashboard or mobile viewer and verify session ownership.
+        # Authenticate the dashboard viewer and verify session ownership.
         user = _authenticate_token(token, db)
 
         _get_owned_active_session(
@@ -450,20 +443,10 @@ async def watch_webrtc_preview(websocket: WebSocket, session_id: int):
             }
         )
 
-        # Forward the same privacy-processed JPEG to every authorized viewer.
-        # The browser dashboard uses binary frames; React Native uses base64 JSON.
+        # Forward each available JPEG frame to the dashboard.
         while True:
             jpeg_bytes = await queue.get()
-            if preview_format == "base64":
-                await _send_json(
-                    websocket,
-                    {
-                        "type": "preview-frame",
-                        "data": base64.b64encode(jpeg_bytes).decode("ascii"),
-                    },
-                )
-            else:
-                await websocket.send_bytes(jpeg_bytes)
+            await websocket.send_bytes(jpeg_bytes)
 
     except WebSocketDisconnect:
         pass
