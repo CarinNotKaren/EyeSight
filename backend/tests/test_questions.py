@@ -87,13 +87,19 @@ def make_question_create():
     )
 
 
-def test_create_question_saves_question_for_active_session():
+def test_create_question_saves_question_for_active_session(monkeypatch):
     # The session is active and no question with this request ID exists.
     active_session = SimpleNamespace(session_id=7, status="active")
     db = FakeDB({
         DBSession: {"first": active_session},
         Question: {"first": None},
     })
+
+    monkeypatch.setattr(
+        question_router,
+        "_capture_current_question_frame",
+        lambda session_id: 55,
+    )
 
     result = question_router.create_question(make_question_create(), db)
 
@@ -103,6 +109,8 @@ def test_create_question_saves_question_for_active_session():
     assert result.session_id == 7
     assert result.client_request_id == "11111111-1111-4111-8111-111111111111"
     assert result.input_type == "voice"
+    assert result.retrieval_configuration["requested_frame_id"] == 55
+    assert result.retrieval_configuration["selection_mode"] == "question_time"
     assert db.commit_count == 1
 
 

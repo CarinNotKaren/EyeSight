@@ -1,12 +1,11 @@
-
 """Local WebRTC media integration test using a synthetic camera."""
 
 import asyncio
+import time
 
 import av
 import cv2
 import numpy as np
-import pytest
 from aiortc import RTCConfiguration, RTCPeerConnection, VideoStreamTrack
 
 import multimedia.webrtc_receiver as receiver_module
@@ -17,22 +16,17 @@ class SyntheticVideoTrack(VideoStreamTrack):
     """Generate video frames to simulate a mobile camera."""
 
     async def recv(self):
-        # Use aiortc's timestamp helper to produce correctly paced video.
         pts, time_base = await self.next_timestamp()
-
-        # Generate a simple 320x240 image.
         image = np.zeros((240, 320, 3), dtype=np.uint8)
         image[:, :, 1] = 180
-
-        # Convert the image into a PyAV video frame.
         frame = av.VideoFrame.from_ndarray(image, format="bgr24")
         frame.pts = pts
         frame.time_base = time_base
         return frame
 
 
-def test_webrtc_receives_video_and_publishes_preview(monkeypatch):
-    """Verify local negotiation, video reception, preview and frame sampling."""
+def test_webrtc_receives_preview_without_saving_background_frames(monkeypatch):
+    """Verify live preview, fresh question snapshots, and no periodic storage."""
 
     async def run_test():
         receiver = WebRTCReceiver()
@@ -40,60 +34,31 @@ def test_webrtc_receives_video_and_publishes_preview(monkeypatch):
             configuration=RTCConfiguration(iceServers=[])
         )
 
-        # Keep this test independent of external STUN/TURN servers.
         monkeypatch.setattr(
             receiver_module,
             "build_rtc_configuration",
             lambda: RTCConfiguration(iceServers=[]),
         )
 
-        # Replace database storage with a predictable test function.
-        monkeypatch.setattr(
-            receiver_module,
-            "save_camera_frame",
-            lambda session_id, image_bytes, *, select_for_history=False: 123,
-        )
-
-        # Sample the first received frame immediately.
-        monkeypatch.setattr(
-            receiver_module,
-            "FRAME_SAMPLE_INTERVAL_SECONDS",
-            0.0,
-        )
-
-        # Do not launch the real image-processing subprocess during this test.
-        monkeypatch.setattr(
-            receiver,
-            "_schedule_frame_processing",
-            lambda session_id: None,
-        )
-
         state = None
         viewer_queue = None
 
         try:
-            # Create the backend receiver and dashboard viewer.
             state = await receiver.create_stream(
                 session_id=999999,
                 owner_user_id=1,
             )
             viewer_queue = await receiver.add_viewer(999999)
-
-            # Simulate the mobile device sending its camera video.
             sender.addTrack(SyntheticVideoTrack())
 
-            # Negotiate the WebRTC connection.
             offer = await sender.createOffer()
             await sender.setLocalDescription(offer)
-
             await state.peer.setRemoteDescription(sender.localDescription)
 
             answer = await state.peer.createAnswer()
             await state.peer.setLocalDescription(answer)
-
             await sender.setRemoteDescription(state.peer.localDescription)
 
-            # Wait until the dashboard receives an actual JPEG preview.
             jpeg_bytes = await asyncio.wait_for(
                 viewer_queue.get(),
                 timeout=15,
@@ -102,30 +67,50 @@ def test_webrtc_receives_video_and_publishes_preview(monkeypatch):
             assert isinstance(jpeg_bytes, bytes)
             assert jpeg_bytes.startswith(b"\xff\xd8")
 
-            # Wait until at least one frame has been accepted for storage.
-            async def wait_for_saved_frame():
-                while state.saved_frames == 0:
+            async def wait_for_received_frame():
+                while state.received_frames == 0:
                     await asyncio.sleep(0.05)
 
-            await asyncio.wait_for(wait_for_saved_frame(), timeout=10)
+            await asyncio.wait_for(wait_for_received_frame(), timeout=10)
 
-            # Verify that the JPEG can be decoded into an OpenCV image.
             decoded_image = cv2.imdecode(
                 np.frombuffer(jpeg_bytes, dtype=np.uint8),
                 cv2.IMREAD_COLOR,
             )
-
             assert decoded_image is not None
             assert decoded_image.shape[:2] == (240, 320)
             assert state.received_frames > 0
-            assert state.saved_frames > 0
+            assert state.saved_frames == 0
+
+            snapshot = receiver.get_question_snapshot(999999)
+            assert isinstance(snapshot, bytes)
+            assert snapshot.startswith(b"\xff\xd8")
+            assert snapshot == state.latest_jpeg
+
+            # The saved counter changes only after the question route persists
+            # the selected snapshot as evidence for a specific question.
+            receiver.record_question_frame_saved(999999, 123)
+            assert state.saved_frames == 1
             assert state.last_frame_id == 123
 
+            state.last_frame_at = time.time() - 10
+            assert receiver.get_question_snapshot(999999) is None
+
+            # Capturing a question must not unregister the dashboard viewer
+            # or close the stream; subsequent preview frames remain deliverable.
+            while not viewer_queue.empty():
+                viewer_queue.get_nowait()
+            next_preview = b"next-preview-frame"
+            receiver._publish_preview(999999, next_preview)
+            assert await asyncio.wait_for(
+                viewer_queue.get(),
+                timeout=2,
+            ) == next_preview
+            assert not state.closed
+
         finally:
-            # Clean up both peers even if an assertion fails.
             if viewer_queue is not None:
                 await receiver.remove_viewer(999999, viewer_queue)
-
             await receiver.close_all()
             await sender.close()
 

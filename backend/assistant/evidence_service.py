@@ -1,14 +1,11 @@
-"""Bridge the question API to Member 2's frame-retrieval module.
+"""Resolve the exact camera frame captured when a question was submitted.
 
-This service deliberately reuses the existing search_frames implementation.
-It does not duplicate embedding, OCR, object-detection, or ranking logic.
+Historical semantic retrieval is deliberately disabled for live questions:
+answers must describe the user's current view, not a frame from earlier.
 """
 
 from datetime import datetime, timezone
 from time import perf_counter
-
-
-DEFAULT_TOP_K = 3
 
 
 def search_frames(**kwargs):
@@ -21,40 +18,30 @@ def search_frames(**kwargs):
 
 def retrieve_question_evidence(question):
     started = perf_counter()
-
-    # Read the requested frame saved when the question was created.
-    # Older question objects and tests may not have retrieval metadata yet.
     configuration = getattr(question, "retrieval_configuration", None) or {}
     requested_frame_id = configuration.get("requested_frame_id")
 
-    if requested_frame_id is not None:
-        # Current-frame questions use the exact frame without semantic search.
+    # Missing question-time evidence is an explicit no-evidence result.
+    # Never search the session timeline as a fallback.
+    if requested_frame_id is None:
+        results = []
+        selection_mode = "question_snapshot_missing"
+    else:
         results = search_frames(
             session_id=question.session_id,
             query=None,
             top_k=1,
             frame_id=requested_frame_id,
         )
-        selection_mode = "current_frame"
-
-    else:
-        # Questions without a frame ID retain the existing past-frame search.
-        results = search_frames(
-            session_id=question.session_id,
-            query=question.question_text,
-            top_k=DEFAULT_TOP_K,
-            captured_from=question.search_from_at,
-            captured_to=question.search_to_at,
-        )
-        selection_mode = "semantic_history"
+        selection_mode = "question_time"
 
     return {
-        "retrieval_version": "member2-frame-retrieval-v1",
+        "retrieval_version": "question-time-frame-v2",
         "selection_mode": selection_mode,
         "retrieved_at_utc": datetime.now(timezone.utc).isoformat(),
         "retrieval_latency_ms": round((perf_counter() - started) * 1000),
         "query": question.question_text,
-        "top_k": 1 if requested_frame_id is not None else DEFAULT_TOP_K,
+        "top_k": 1,
         "count": len(results),
         "frames": results,
     }
