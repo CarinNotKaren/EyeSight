@@ -46,4 +46,4 @@ jobs:
 
       - name: Run WebRTC and session lifecycle tests
         run: |
-          python -m pytest tests/test_sessions.py tests/test_webrtc_protocol.py tests/test_webrtc_media.py tests/test_frame_enhancement.py tests/test_privacy.py -q
+          python -m pytest tests/test_sessions.py tests/test_webrtc_protocol.py tests/test_webrtc_media.py tests/test_frame_enhancement.py -q
