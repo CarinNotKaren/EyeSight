@@ -14,6 +14,7 @@ from aiortc import RTCPeerConnection, RTCConfiguration, RTCIceServer
 from aiortc.sdp import candidate_from_sdp
 
 from multimedia.camera_frame_storage import save_camera_frame
+from multimedia.frame_enhancement import enhance_blurry_image
 from database.connection import SessionLocal
 from database.models.frame import Frame
 
@@ -120,6 +121,10 @@ class WebRTCReceiver:
                 if width > MAX_FRAME_WIDTH:
                     new_height = max(1, int(height * MAX_FRAME_WIDTH / width))
                     image = cv2.resize(image, (MAX_FRAME_WIDTH, new_height))
+
+                # Enhance the frame once before it is shared with dashboard viewers
+                # and passed to storage as an already-processed JPEG.
+                image = enhance_blurry_image(image)
 
                 encoded_ok, encoded = cv2.imencode(
                     ".jpg",
