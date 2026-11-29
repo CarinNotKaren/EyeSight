@@ -23,15 +23,15 @@ def make_upload(filename="question.wav", content=b"sample-audio"):
 def test_transcribe_route_returns_whisper_result(monkeypatch):
     # Replace the real model call so the route test does not download weights.
     expected = {
-        "transcript": "What is in front of me?",
-        "language": "en",
+        "transcript": "Was ist vor mir?",
+        "language": "de",
         "duration_seconds": 2.8,
     }
     monkeypatch.setattr(speech_router, "transcribe_audio", lambda **kwargs: expected)
 
     result = speech_router.transcribe_speech(
         file=make_upload(),
-        language="en",
+        language="de",
     )
 
     assert result == expected
