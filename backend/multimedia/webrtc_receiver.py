@@ -10,6 +10,7 @@ import cv2
 from aiortc import RTCPeerConnection, RTCConfiguration, RTCIceServer
 from aiortc.sdp import candidate_from_sdp
 
+from multimedia.frame_enhancement import enhance_blurry_image
 from multimedia.privacy import blur_faces
 
 logger = logging.getLogger(__name__)
@@ -99,6 +100,35 @@ class WebRTCReceiver:
 
             return state
 
+    @staticmethod
+    def _encode_preview_frame(video_frame: Any) -> bytes | None:
+        """Enhance, redact, and encode one frame outside the asyncio event loop."""
+        image = video_frame.to_ndarray(format="bgr24")
+        if image is None or image.size == 0:
+            return None
+
+        height, width = image.shape[:2]
+        if width > MAX_FRAME_WIDTH:
+            new_height = max(1, int(height * MAX_FRAME_WIDTH / width))
+            image = cv2.resize(
+                image,
+                (MAX_FRAME_WIDTH, new_height),
+                interpolation=cv2.INTER_AREA,
+            )
+
+        # Apply enhancement before redaction so face pixels are never sharpened.
+        image = enhance_blurry_image(image)
+        image = blur_faces(image)
+
+        encoded_ok, encoded = cv2.imencode(
+            ".jpg",
+            image,
+            [int(cv2.IMWRITE_JPEG_QUALITY), JPEG_QUALITY],
+        )
+        if not encoded_ok:
+            return None
+        return encoded.tobytes()
+
     async def _receive_video(self, state: StreamState, track: Any) -> None:
         """Keep a privacy-redacted live preview without storing background frames."""
         try:
@@ -106,28 +136,15 @@ class WebRTCReceiver:
                 video_frame = await track.recv()
                 state.received_frames += 1
 
-                image = video_frame.to_ndarray(format="bgr24")
-                if image is None or image.size == 0:
-                    continue
-
-                height, width = image.shape[:2]
-                if width > MAX_FRAME_WIDTH:
-                    new_height = max(1, int(height * MAX_FRAME_WIDTH / width))
-                    image = cv2.resize(image, (MAX_FRAME_WIDTH, new_height))
-
-                # Redact detected faces before publishing or retaining the latest
-                # in-memory snapshot. Persistent storage happens only on a question.
-                image = blur_faces(image)
-
-                encoded_ok, encoded = cv2.imencode(
-                    ".jpg",
-                    image,
-                    [int(cv2.IMWRITE_JPEG_QUALITY), JPEG_QUALITY],
+                # OpenCV work can be CPU-heavy. Keep it off the event loop so
+                # question requests, signaling, and dashboard sockets stay responsive.
+                jpeg_bytes = await asyncio.to_thread(
+                    self._encode_preview_frame,
+                    video_frame,
                 )
-                if not encoded_ok:
+                if jpeg_bytes is None:
                     continue
 
-                jpeg_bytes = encoded.tobytes()
                 state.latest_jpeg = jpeg_bytes
                 state.last_frame_at = time.time()
                 self._publish_preview(state.session_id, jpeg_bytes)
@@ -168,7 +185,6 @@ class WebRTCReceiver:
 
     def get_stream(self, session_id: int) -> StreamState | None:
         return self._streams.get(session_id)
-
 
     def get_question_snapshot(
         self,
