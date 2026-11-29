@@ -4,10 +4,15 @@ import numpy as np
 from multimedia.frame_enhancement import enhance_blurry_image
 
 
+def _rectangle_frame():
+    gray = np.zeros((128, 128), dtype=np.uint8)
+    gray[30:98, 30:98] = 180
+    return cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+
+
 def test_enhance_blurry_image_preserves_shape_and_dtype():
-    checker = (np.indices((128, 128)).sum(axis=0) % 2 * 255).astype(np.uint8)
-    sharp = cv2.cvtColor(checker, cv2.COLOR_GRAY2BGR)
-    blurry = cv2.GaussianBlur(sharp, (11, 11), 3.0)
+    sharp = _rectangle_frame()
+    blurry = cv2.GaussianBlur(sharp, (0, 0), sigmaX=4.0)
 
     enhanced = enhance_blurry_image(blurry)
 
@@ -17,8 +22,7 @@ def test_enhance_blurry_image_preserves_shape_and_dtype():
 
 
 def test_enhance_blurry_image_leaves_sharp_frames_unchanged():
-    checker = (np.indices((128, 128)).sum(axis=0) % 2 * 255).astype(np.uint8)
-    sharp = cv2.cvtColor(checker, cv2.COLOR_GRAY2BGR)
+    sharp = _rectangle_frame()
 
     enhanced = enhance_blurry_image(sharp)
 
