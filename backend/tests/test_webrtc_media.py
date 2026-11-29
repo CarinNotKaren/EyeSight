@@ -168,7 +168,7 @@ def test_live_video_path_applies_enhancement_before_jpeg_encoding(monkeypatch):
             await state.peer.setLocalDescription(answer)
             await sender.setRemoteDescription(state.peer.localDescription)
             jpeg = await asyncio.wait_for(queue.get(), timeout=15)
-            assert jpeg.startswith(b"\\xff\\xd8")
+            assert jpeg.startswith(b"\xff\xd8")
             assert calls and calls[0] == (240, 320, 3)
         finally:
             await receiver.close_all()

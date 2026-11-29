@@ -87,7 +87,7 @@ def test_transcribe_route_rejects_unsupported_language():
     with pytest.raises(HTTPException) as error:
         speech_router.transcribe_speech(
             file=make_upload(),
-            language="de",
+            language="xx",
         )
 
     assert error.value.status_code == 422
@@ -216,7 +216,7 @@ def test_transcribe_audio_rejects_unsupported_language(tmp_path):
     audio_file.write_bytes(b"mock audio")
 
     with pytest.raises(ValueError, match="language must be one of"):
-        speech_to_text.transcribe_audio(str(audio_file), language="de")
+        speech_to_text.transcribe_audio(str(audio_file), language="xx")
 
 
 def test_transcribe_audio_rejects_empty_transcription(monkeypatch, tmp_path):
