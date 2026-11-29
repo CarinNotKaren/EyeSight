@@ -115,3 +115,26 @@ def test_webrtc_receives_preview_without_saving_background_frames(monkeypatch):
             await sender.close()
 
     asyncio.run(run_test())
+
+def test_preview_encoder_applies_frame_enhancement_before_jpeg_encoding(monkeypatch):
+    """The current-frame preview path enhances the image before JPEG encoding."""
+    calls = []
+
+    def fake_enhancement(image):
+        calls.append(image.shape)
+        return image
+
+    monkeypatch.setattr(
+        receiver_module,
+        "enhance_blurry_image",
+        fake_enhancement,
+    )
+
+    image = np.zeros((240, 320, 3), dtype=np.uint8)
+    video_frame = av.VideoFrame.from_ndarray(image, format="bgr24")
+
+    jpeg_bytes = WebRTCReceiver._encode_preview_frame(video_frame)
+
+    assert calls == [(240, 320, 3)]
+    assert isinstance(jpeg_bytes, bytes)
+    assert jpeg_bytes.startswith(b"\xff\xd8")
