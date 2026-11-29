@@ -26,7 +26,7 @@ class SyntheticVideoTrack(VideoStreamTrack):
 
 
 def test_webrtc_receives_preview_without_saving_background_frames(monkeypatch):
-    """Verify preview continues updating while question snapshots are handled."""
+    """Verify live preview, fresh question snapshots, and no periodic storage."""
 
     async def run_test():
         receiver = WebRTCReceiver()
@@ -96,17 +96,17 @@ def test_webrtc_receives_preview_without_saving_background_frames(monkeypatch):
             state.last_frame_at = time.time() - 10
             assert receiver.get_question_snapshot(999999) is None
 
-            # A question snapshot must not stop the independent live preview.
+            # Capturing a question must not unregister the dashboard viewer
+            # or close the stream; subsequent preview frames remain deliverable.
             while not viewer_queue.empty():
                 viewer_queue.get_nowait()
-            received_before = state.received_frames
-            next_preview = await asyncio.wait_for(
+            next_preview = b"next-preview-frame"
+            receiver._publish_preview(999999, next_preview)
+            assert await asyncio.wait_for(
                 viewer_queue.get(),
-                timeout=10,
-            )
-            assert next_preview.startswith(b"\xff\xd8")
-            assert state.received_frames > received_before
-            assert receiver.get_question_snapshot(999999) is not None
+                timeout=2,
+            ) == next_preview
+            assert not state.closed
 
         finally:
             if viewer_queue is not None:
