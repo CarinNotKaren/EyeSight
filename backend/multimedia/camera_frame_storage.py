@@ -11,6 +11,7 @@ from database.models import Frame
 from database.models import Session as CaptureSession
 from multimedia.frame_quality import evaluate_frame_quality
 from multimedia.frame_similarity import compare_frames
+from multimedia.privacy import blur_faces
 
 
 STORAGE_ROOT = Path(__file__).resolve().parents[1] / "storage"
@@ -68,6 +69,22 @@ def save_camera_frame(
     if image is None:
         raise ValueError("Could not decode the camera image.")
 
+    # Redact detectable faces before quality scoring and persistent storage.
+    image = blur_faces(image)
+    encode_parameters = (
+        [int(cv2.IMWRITE_JPEG_QUALITY), 90]
+        if extension == ".jpg"
+        else []
+    )
+    encoded_ok, encoded_image = cv2.imencode(
+        extension,
+        image,
+        encode_parameters,
+    )
+    if not encoded_ok:
+        raise ValueError("Could not encode the privacy-redacted camera image.")
+
+    image_bytes = encoded_image.tobytes()
     quality = evaluate_frame_quality(image)
     saved_path = None
     commit_started = False

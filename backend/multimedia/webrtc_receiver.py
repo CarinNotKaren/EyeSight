@@ -1,11 +1,8 @@
 """Server-side WebRTC receiver for live EyeSight camera streams."""
-import subprocess
 import asyncio
 import logging
 import os
-import sys
 import time
-from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -13,17 +10,17 @@ import cv2
 from aiortc import RTCPeerConnection, RTCConfiguration, RTCIceServer
 from aiortc.sdp import candidate_from_sdp
 
-from multimedia.camera_frame_storage import save_camera_frame
-from database.connection import SessionLocal
-from database.models.frame import Frame
+from multimedia.privacy import blur_faces
 
 logger = logging.getLogger(__name__)
 
 # Keep a bounded number of active peer connections per backend process.
 MAX_ACTIVE_STREAMS = int(os.getenv("WEBRTC_MAX_ACTIVE_STREAMS", "8"))
-# Sample history at a controlled rate rather than storing every video frame.
-FRAME_SAMPLE_INTERVAL_SECONDS = float(os.getenv("WEBRTC_FRAME_SAMPLE_INTERVAL_SECONDS", "1.0"))
+# Keep the live preview responsive; frames are persisted only when a question arrives.
 MAX_FRAME_WIDTH = int(os.getenv("WEBRTC_MAX_FRAME_WIDTH", "1280"))
+QUESTION_FRAME_MAX_AGE_SECONDS = float(
+    os.getenv("QUESTION_FRAME_MAX_AGE_SECONDS", "2.0")
+)
 JPEG_QUALITY = int(os.getenv("WEBRTC_JPEG_QUALITY", "85"))
 
 
@@ -71,7 +68,6 @@ class WebRTCReceiver:
         self._streams: dict[int, StreamState] = {}
         self._viewers: dict[int, set[asyncio.Queue]] = {}
         self._lock = asyncio.Lock()
-        self._pipeline_tasks: dict[int, asyncio.Task] = {}
 
     async def create_stream(self, session_id: int, owner_user_id: int) -> StreamState:
         async with self._lock:
@@ -105,13 +101,12 @@ class WebRTCReceiver:
             return state
 
     async def _receive_video(self, state: StreamState, track: Any) -> None:
-        """Decode video, publish a dashboard preview, and sample history frames."""
+        """Keep a privacy-redacted live preview without storing background frames."""
         try:
             while not state.closed:
                 video_frame = await track.recv()
                 state.received_frames += 1
 
-                # Convert PyAV's decoded frame into OpenCV's BGR image format.
                 image = video_frame.to_ndarray(format="bgr24")
                 if image is None or image.size == 0:
                     continue
@@ -120,6 +115,10 @@ class WebRTCReceiver:
                 if width > MAX_FRAME_WIDTH:
                     new_height = max(1, int(height * MAX_FRAME_WIDTH / width))
                     image = cv2.resize(image, (MAX_FRAME_WIDTH, new_height))
+
+                # Redact detected faces before publishing or retaining the latest
+                # in-memory snapshot. Persistent storage happens only on a question.
+                image = blur_faces(image)
 
                 encoded_ok, encoded = cv2.imencode(
                     ".jpg",
@@ -133,26 +132,6 @@ class WebRTCReceiver:
                 state.latest_jpeg = jpeg_bytes
                 state.last_frame_at = time.time()
                 self._publish_preview(state.session_id, jpeg_bytes)
-
-                now = time.monotonic()
-                if now - state.last_saved_at < FRAME_SAMPLE_INTERVAL_SECONDS:
-                    continue
-
-                                # Run synchronous database, image-processing and file operations
-                # in a worker thread to keep the WebRTC event loop responsive.
-                frame_id = await asyncio.to_thread(
-                    save_camera_frame,
-                    state.session_id,
-                    jpeg_bytes,
-                    select_for_history=True,
-                )
-                
-                state.last_saved_at = now
-                if frame_id is not None:
-                    state.last_frame_id = frame_id
-                    state.saved_frames += 1
-                    logger.info("Saved WebRTC frame %s for session %s", frame_id, state.session_id)
-                    self._schedule_frame_processing(state.session_id)
 
         except asyncio.CancelledError:
             raise
@@ -192,80 +171,38 @@ class WebRTCReceiver:
         return self._streams.get(session_id)
 
 
-    def _has_pending_frames(self, session_id: int) -> bool:
-        """Check whether this session has frames waiting for Member 2's pipeline."""
-        with SessionLocal() as db:
-            return db.query(Frame.frame_id).filter(
-                Frame.session_id == session_id,
-                Frame.processing_status == "pending",
-            ).first() is not None
+    def get_question_snapshot(
+        self,
+        session_id: int,
+        *,
+        max_age_seconds: float | None = None,
+    ) -> bytes | None:
+        """Return a copy of the latest frame only while it is genuinely fresh."""
+        state = self._streams.get(session_id)
+        if (
+            state is None
+            or state.closed
+            or state.latest_jpeg is None
+            or state.last_frame_at is None
+        ):
+            return None
 
-    def _schedule_frame_processing(self, session_id: int) -> None:
-        """Run the synchronous ML pipeline in a child process, not the media loop."""
-        current = self._pipeline_tasks.get(session_id)
-        if current and not current.done():
-            return
-        task = asyncio.create_task(self._run_frame_pipeline(session_id))
-        self._pipeline_tasks[session_id] = task
-        task.add_done_callback(
-            lambda completed: asyncio.create_task(
-                self._restart_if_pending(session_id, completed)
-            )
+        allowed_age = (
+            QUESTION_FRAME_MAX_AGE_SECONDS
+            if max_age_seconds is None
+            else max_age_seconds
         )
+        if allowed_age <= 0 or time.time() - state.last_frame_at > allowed_age:
+            return None
 
-    async def _run_frame_pipeline(self, session_id: int) -> bool:
-        """Start the pending-frame worker as a separate Python process."""
-        backend_dir = Path(__file__).resolve().parents[1]
+        return bytes(state.latest_jpeg)
 
-        # Launch the worker without using asyncio's unsupported Windows
-        # subprocess transport.
-        process = subprocess.Popen(
-            [
-                sys.executable,
-                "-m",
-                "multimedia.webrtc_pipeline_worker",
-                "--session",
-                str(session_id),
-            ],
-            cwd=str(backend_dir),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-
-        # Check periodically without blocking the FastAPI event loop.
-        while process.poll() is None:
-            await asyncio.sleep(0.1)
-
-        return_code = process.returncode
-
-        if return_code != 0:
-            logger.error(
-                "Frame worker exited with code %s for session %s",
-                return_code,
-                session_id,
-            )
-            return False
-
-        return True
-
-    async def _restart_if_pending(self, session_id: int, completed: asyncio.Task) -> None:
-        """Catch frames saved just as a previous worker was exiting."""
-        if self._pipeline_tasks.get(session_id) is completed:
-            self._pipeline_tasks.pop(session_id, None)
-        if completed.cancelled():
-            return
-        try:
-            succeeded = completed.result()
-        except Exception:
-            logger.exception("Frame worker failed for session %s", session_id)
-            return
-        if not succeeded:
-            return
-        try:
-            if self._has_pending_frames(session_id) and session_id in self._streams:
-                self._schedule_frame_processing(session_id)
-        except Exception:
-            logger.exception("Could not check pending frames for session %s", session_id)
+    def record_question_frame_saved(self, session_id: int, frame_id: int) -> None:
+        """Update diagnostics after a question-time snapshot is persisted."""
+        state = self._streams.get(session_id)
+        if state is not None and not state.closed:
+            state.last_frame_id = frame_id
+            state.saved_frames += 1
 
     async def add_ice_candidate(self, session_id: int, payload: dict) -> None:
         """Apply a trickled ICE candidate from the mobile peer."""

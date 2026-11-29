@@ -22,11 +22,74 @@ from schemas.question import (
 )
 
 from database.models.frame import Frame
+from multimedia.camera_frame_storage import save_camera_frame
+from multimedia.webrtc_receiver import webrtc_receiver
 
 router = APIRouter(
     prefix="/api/questions",
     tags=["Questions"],
 )
+
+
+QUESTION_FRAME_MAX_AGE_SECONDS = 2.0
+
+
+def _capture_current_question_frame(db, session_id):
+    """Persist the newest live camera image as this question's sole evidence."""
+    image_bytes = webrtc_receiver.get_question_snapshot(
+        session_id,
+        max_age_seconds=QUESTION_FRAME_MAX_AGE_SECONDS,
+    )
+    if image_bytes is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "No fresh camera frame is available. Keep the camera session "
+                "connected and ask the question again."
+            ),
+        )
+
+    try:
+        frame_id = save_camera_frame(
+            session_id,
+            image_bytes,
+            select_for_history=False,
+        )
+    except (ValueError, OSError) as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A current camera frame could not be saved.",
+        ) from error
+
+    frame = db.query(Frame).filter(
+        Frame.frame_id == frame_id,
+        Frame.session_id == session_id,
+    ).first()
+    if frame is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="The question frame could not be loaded after saving.",
+        )
+
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    frame.selection_reason = "question_capture"
+    frame.processing_status = "partial"
+    frame.processed_at = now
+    frame.processing_details = {
+        "source": "question_time_capture",
+        "pipeline": {
+            "status": "partial",
+            "completed_at_utc": now.isoformat(),
+            "stages": {
+                "ocr": {"status": "skipped", "reason": "question_time_vlm_fast_path"},
+                "object_detection": {"status": "skipped", "reason": "question_time_vlm_fast_path"},
+                "image_embedding": {"status": "skipped", "reason": "historical_search_disabled"},
+            },
+        },
+    }
+    db.commit()
+    webrtc_receiver.record_question_frame_saved(session_id, frame_id)
+    return frame_id
 
 
 def _mark_question_failed(db, question_id, error_code):
@@ -124,28 +187,12 @@ def create_question(
     if existing_question:
         return existing_question
 
-        # If the client specifies a current frame, verify that it is usable
-    # and belongs to this active session.
-    if question_data.frame_id is not None:
-        requested_frame = db.query(Frame).filter(
-            Frame.frame_id == question_data.frame_id,
-            Frame.session_id == question_data.session_id,
-        ).first()
-
-        now = datetime.now(timezone.utc).replace(tzinfo=None)
-
-        # Reject missing frames, frames that are still processing, and
-        # frames whose retention period or session history has expired.
-        if (
-            requested_frame is None
-            or requested_frame.processing_status not in ("ready", "partial")
-            or requested_frame.expires_at <= now
-            or db_session.history_expires_at <= now
-        ):
-            raise HTTPException(
-                status_code=404,
-                detail="Usable frame not found in this session",
-            )
+        # Capture from the live WebRTC stream now. Never fall back to an older
+    # frame selected by semantic similarity or a client-supplied frame ID.
+    question_frame_id = _capture_current_question_frame(
+        db,
+        question_data.session_id,
+    )
 
     new_question = Question(
         session_id=question_data.session_id,
@@ -156,12 +203,11 @@ def create_question(
         search_from_at=question_data.search_from_at,
         search_to_at=question_data.search_to_at,
 
-        # Preserve the requested frame until the retrieval stage reads it.
-        retrieval_configuration=(
-            {"requested_frame_id": question_data.frame_id}
-            if question_data.frame_id is not None
-            else None
-        ),
+        # The retrieval stage must use only the frame captured for this question.
+        retrieval_configuration={
+            "requested_frame_id": question_frame_id,
+            "selection_mode": "question_time",
+        },
 
         received_at=datetime.now(timezone.utc).replace(tzinfo=None),
     )
