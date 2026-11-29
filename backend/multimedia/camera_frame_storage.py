@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 from database.connection import SessionLocal
 from database.models import Frame
 from database.models import Session as CaptureSession
+from multimedia.frame_enhancement import enhance_blurry_image
 from multimedia.frame_quality import evaluate_frame_quality
 from multimedia.frame_similarity import compare_frames
 from multimedia.privacy import blur_faces
@@ -43,8 +44,13 @@ def save_camera_frame(
     image_bytes: bytes,
     *,
     select_for_history: bool = False,
+    preprocessed: bool = False,
 ) -> int | None:
-    """Return a saved frame ID, or None if history selection skips the image."""
+    """Return a saved frame ID, or None if history selection skips the image.
+
+    Set preprocessed=True only for trusted internal frames that have already
+    been enhanced and privacy-redacted by the live WebRTC receiver.
+    """
     if type(session_id) is not int or session_id <= 0:
         raise ValueError("Session ID must be a positive integer.")
 
@@ -69,8 +75,11 @@ def save_camera_frame(
     if image is None:
         raise ValueError("Could not decode the camera image.")
 
-    # Redact detectable faces before quality scoring and persistent storage.
-    image = blur_faces(image)
+    if not preprocessed:
+        # Improve low-sharpness frames conservatively, then redact faces.
+        image = enhance_blurry_image(image)
+        image = blur_faces(image)
+
     encode_parameters = (
         [int(cv2.IMWRITE_JPEG_QUALITY), 90]
         if extension == ".jpg"
@@ -82,7 +91,7 @@ def save_camera_frame(
         encode_parameters,
     )
     if not encoded_ok:
-        raise ValueError("Could not encode the privacy-redacted camera image.")
+        raise ValueError("Could not encode the processed camera image.")
 
     image_bytes = encoded_image.tobytes()
     quality = evaluate_frame_quality(image)
