@@ -404,6 +404,7 @@ def get_webrtc_status(
             state.peer.iceConnectionState if state else "closed"
         ),
         "received_frames": state.received_frames if state else 0,
+        "dropped_frames": state.dropped_frames if state else 0,
         "saved_frames": state.saved_frames if state else 0,
         "last_frame_id": state.last_frame_id if state else None,
         "last_frame_at": state.last_frame_at if state else None,
