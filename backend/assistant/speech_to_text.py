@@ -47,7 +47,7 @@ def _load_model(model_name):
 
 
 def _normalize_language(language_value):
-    """Normalize Whisper's detected language value to en, fr, or ar."""
+    """Normalize Whisper's detected language value to its short language code."""
     value = (language_value or "").strip().lower()
 
     # Whisper usually gives us short codes such as 'en' and 'fr'.
@@ -74,7 +74,7 @@ def transcribe_audio(audio_path: str, language: str | None = None) -> dict:
 
     Args:
         audio_path: Temporary path to an uploaded audio file.
-        language: 'en', 'fr', 'ar', or None to let Whisper detect the language.
+        language: Any language code supported by Whisper, or None for automatic detection.
 
     Returns:
         A dictionary containing transcript, language, and duration_seconds.
@@ -83,7 +83,7 @@ def transcribe_audio(audio_path: str, language: str | None = None) -> dict:
         language = language.strip().lower()
 
         if language not in SUPPORTED_LANGUAGES:
-            raise ValueError("language must be one of: en, fr, ar.")
+            raise ValueError("language must be a code supported by Whisper.")
 
     path = Path(audio_path)
 
@@ -129,7 +129,7 @@ def transcribe_audio(audio_path: str, language: str | None = None) -> dict:
 
         if normalized_language not in SUPPORTED_LANGUAGES:
             raise SpeechTranscriptionError(
-                "The detected language is not one of the supported languages."
+                "The detected language is not supported by Whisper."
             )
 
         return {
