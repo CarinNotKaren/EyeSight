@@ -7,10 +7,10 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import cv2
-
-from multimedia.frame_enhancement import enhance_blurry_image
 from aiortc import RTCPeerConnection, RTCConfiguration, RTCIceServer
 from aiortc.sdp import candidate_from_sdp
+
+from multimedia.frame_enhancement import enhance_blurry_image
 
 
 logger = logging.getLogger(__name__)
