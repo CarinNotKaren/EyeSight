@@ -1,0 +1,1 @@
+{"id":"example-001","image":"REPLACE_WITH_ABSOLUTE_IMAGE_PATH.jpg","question":"What is directly in front of me?","language":"English","expected_keywords":["chair"],"expected_objects":["chair"],"reference_answer":"A chair is directly in front of you.","notes":"Replace this placeholder with a licensed test image and verified labels."}
