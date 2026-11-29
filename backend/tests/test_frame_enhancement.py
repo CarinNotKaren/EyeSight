@@ -47,6 +47,7 @@ def test_invalid_enhancement_parameters_are_rejected():
     with pytest.raises(ValueError):
         enhance_blurry_image(image, amount=-1)
 
+
 def _rectangle_frame():
     gray = np.zeros((128, 128), dtype=np.uint8)
     gray[30:98, 30:98] = 180
