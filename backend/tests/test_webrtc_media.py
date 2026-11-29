@@ -130,3 +130,42 @@ def test_webrtc_receives_video_and_publishes_preview(monkeypatch):
             await sender.close()
 
     asyncio.run(run_test())
+
+
+
+def test_live_video_path_applies_enhancement_before_jpeg_encoding(monkeypatch):
+    """The live receiver enhances decoded frames before publishing JPEGs."""
+    calls = []
+
+    def fake_enhancement(image):
+        calls.append(image.shape)
+        return image
+
+    monkeypatch.setattr(receiver_module, "enhance_blurry_image", fake_enhancement)
+
+    async def run_test():
+        receiver = WebRTCReceiver()
+        sender = RTCPeerConnection(configuration=RTCConfiguration(iceServers=[]))
+        monkeypatch.setattr(
+            receiver_module, "build_rtc_configuration",
+            lambda: RTCConfiguration(iceServers=[]),
+        )
+        state = None
+        try:
+            state = await receiver.create_stream(999998, 1)
+            queue = await receiver.add_viewer(999998)
+            sender.addTrack(SyntheticVideoTrack())
+            offer = await sender.createOffer()
+            await sender.setLocalDescription(offer)
+            await state.peer.setRemoteDescription(sender.localDescription)
+            answer = await state.peer.createAnswer()
+            await state.peer.setLocalDescription(answer)
+            await sender.setRemoteDescription(state.peer.localDescription)
+            jpeg = await asyncio.wait_for(queue.get(), timeout=15)
+            assert jpeg.startswith(b"\\xff\\xd8")
+            assert calls and calls[0] == (240, 320, 3)
+        finally:
+            await receiver.close_all()
+            await sender.close()
+
+    asyncio.run(run_test())
